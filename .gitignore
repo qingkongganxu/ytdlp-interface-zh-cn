@@ -1,0 +1,19 @@
+# Build output and local user data
+**/ytdlp-interface.json
+**/unfinished_qitems_data.json
+**/debug_log.txt
+**/x64/
+**/Win32/
+**/Debug/
+**/Release/
+**/temp/
+**/out/
+**/build/
+*.obj
+*.pdb
+*.iobj
+*.ipdb
+*.ilk
+*.tlog/
+*.lib
+*.res
