@@ -1,8 +1,10 @@
 #pragma once
 
 #include <thread>
+#include <mutex>
 #include <sstream>
 #include <algorithm>
+#include <deque>
 #include <unordered_set>
 #include <iostream>
 #include <atlbase.h> // CComPtr
@@ -36,6 +38,7 @@ public:
 	fs::path confpath, infopath;
 	std::function<bool()> fn_write_conf;
 	nlohmann::json unfinished_qitems_data;
+	std::mutex unfinished_qitems_mutex;
 	bool items_initialized {false};
 
 private:
@@ -46,14 +49,20 @@ private:
 	std::string inet_error, url_latest_ffmpeg, url_latest_ytdlp, url_latest_deno, url_latest_ytdlp_relnotes, url_latest_deno_relnotes;
 	std::wstring drop_cliptext_temp, lbq_url_to_select, lbq_erase_url_to_select;
 	std::atomic_int active_info_threads {0}, total_info_threads {0};
+	std::atomic_bool save_queue {false};
+	std::deque<std::wstring> scheduled_download_urls;
+	std::mutex download_updates_mutex;
+	std::deque<std::function<void()>> download_updates;
+	std::unordered_set<std::wstring> scheduled_download_url_set, active_scheduled_download_urls;
+	bool scheduled_download_batch {false}, scheduled_download_continue_queue {false};
 	std::wstringstream multiple_url_text;
 	long minw {0}, minh {0}; // min frame size
 	unsigned size_latest_ffmpeg {0}, size_latest_ytdlp {0}, size_latest_deno {0}, number_of_processors {4};
-	bool menu_working {false}, thumbthr_working {false}, use_ffmpeg_location {false},
-		autostart_next_item {true}, lbq_can_drag {false}, no_draw_freeze {true}, save_queue {false},
+	bool autostart_next_item {true}, close_after_download_stop {false};
+	bool thumbthr_working {false}, use_ffmpeg_location {false}, lbq_can_drag {false}, no_draw_freeze {true},
 		pwr_can_shutdown {false}, pwr_shutdown {false}, pwr_hibernate {false}, pwr_sleep {false}, start_suspend_fm {false},
 		close_when_finished {false}, bot_showing {false};
-	std::thread thr_updater, thr_releases, thr_versions, thr_ver_ffmpeg, thr_thumb, thr_menu_start_stop, thr_releases_ffmpeg, thr_releases_ytdlp,
+	std::thread thr_updater, thr_releases, thr_versions, thr_ver_ffmpeg, thr_thumb, thr_releases_ffmpeg, thr_releases_ytdlp,
 		thr_qitem_data, thr_queue_remove, thr_ver_deno, thr_releases_deno, thr_updater_deno;
 	CComPtr<ITaskbarList3> i_taskbar;
 	UINT WM_TASKBAR_BUTTON_CREATED {0};
@@ -101,6 +110,10 @@ private:
 		std::wstring url, strfmt, fmt1, fmt2, playsel_string, cmdinfo, playlist_vid_cmdinfo;
 		std::string media_title, argset, rate, progtext, sub_langs, sub_format;
 		std::thread dl_thread, info_thread;
+		std::atomic_bool download_worker_done {false};
+		bool stop_requested {false}, postprocess_slot_released {false};
+		std::string download_result;
+		fs::path download_final_path;
 		DWORD dl_thread_id {0}, info_thread_id {0};
 		unsigned idx_error {0}, ratelim_unit {0}, com_chap {0}, prog_amount {1000}, progval {0}, progval_shadow {0};
 		nana::timer timer_proc;
@@ -294,6 +307,18 @@ private:
 
 	void make_columns_menu(nana::menu *m = nullptr);
 	bool process_queue_item(std::wstring url);
+	void request_stop_download(const std::wstring &url);
+	void finish_ready_downloads();
+	void post_download_update(std::function<void()> update);
+	void apply_download_progress(const std::wstring &url, ULONGLONG completed, ULONGLONG total,
+		const std::string &text, int playlist_completed, int playlist_total);
+	void mark_download_postprocessing(const std::wstring &url);
+	bool downloads_running();
+	void update_download_button();
+	void main_download_button();
+	void stop_all_downloads();
+	void queue_start_items(const std::vector<std::wstring> &urls, bool continue_queue = true);
+	void clear_scheduled_downloads();
 	void make_form();
 	void make_form_bottom();
 	void make_message_handlers();
@@ -313,11 +338,12 @@ private:
 	bool is_tag_a_new_version(std::string tag_name) { return semver_t {tag_name} > semver_t {ver_tag}; }
 	void show_queue(bool freeze_redraw = true);
 	void show_output();
-	void add_url(std::wstring url, bool refresh = false, bool saveq = true, const size_t cat = 0);
+	void add_url(std::wstring url, bool refresh = false, bool saveq = true, const size_t cat = 0, bool fetch_info = true);
+	void restore_cached_qitem(std::wstring url, nlohmann::json qitem_data);
 	void taskbar_overall_progress();
 	void on_btn_dl(std::wstring url);
 	void queue_remove_item(std::wstring url, bool save = true);
-	unsigned start_next_urls(std::wstring current_url);
+	unsigned start_next_urls(std::wstring current_url, bool current_finished = false, bool allow_start = true);
 	bool lbq_has_scrollbar();
 	void adjust_lbq_headers();
 	void write_settings() { events().unload.emit({}, *this); }
@@ -371,10 +397,31 @@ private:
 					new_cat.inline_factory(3, nana::pat::make_factory<translated_inline_widget>());
 				}
 				for(auto &url : el.second)
-					add_url(nana::to_wstring(url), false, false, cat);
+				{
+					bool has_cached_info {false};
+					nlohmann::json qitem_data;
+					{
+						std::lock_guard<std::mutex> lock {unfinished_qitems_mutex};
+						auto it {unfinished_qitems_data.find(url)};
+						if(it != unfinished_qitems_data.end())
+						{
+							qitem_data = std::move(it.value());
+							unfinished_qitems_data.erase(it);
+							has_cached_info = true;
+						}
+					}
+					auto wide_url {nana::to_wstring(url)};
+					add_url(wide_url, false, false, cat, false);
+					if(has_cached_info)
+						restore_cached_qitem(wide_url, std::move(qitem_data));
+				}
 			}
-			if(unfinished_qitems_data.empty())
-				lbq.auto_draw(true);
+			{
+				std::lock_guard<std::mutex> lock {unfinished_qitems_mutex};
+				unfinished_qitems_data.clear();
+			}
+			lbq.auto_draw(true);
+			items_initialized = true;
 			adjust_lbq_headers();
 
 			if(conf.cb_queue_autostart)

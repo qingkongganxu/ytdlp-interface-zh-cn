@@ -17,3 +17,17 @@
 *.tlog/
 *.lib
 *.res
+
+# Local credentials and user download artifacts
+**/*cookies*.txt
+**/*cookies*.json
+**/cookies.txt
+**/download-archive.txt
+**/*.part
+**/*.ytdl
+**/media/
+**/*.mp4
+**/*.m4a
+**/*.webm
+**/*.mp3
+**/*.webp
